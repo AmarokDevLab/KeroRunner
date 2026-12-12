@@ -15,7 +15,8 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Kero Runner">
-    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Estilos de Tailwind compilados localmente (npm run build:css): funcionan sin conexión -->
+    <link rel="stylesheet" href="css/tailwind.css">
     <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Inter:wght@500;700;900&display=swap"
         rel="stylesheet">
     <style>
@@ -397,6 +398,13 @@
                             <span id="musicNoteBadge" class="hidden sm:inline font-pixel text-[8px] text-emerald-400">♫</span>
                         </button>
 
+                        <!-- Botón de Pausa -->
+                        <button id="pauseBtn"
+                            class="bg-slate-900/80 hover:bg-slate-800 backdrop-blur-md text-slate-100 border border-slate-700/80 px-2.5 py-1.5 rounded-xl flex items-center gap-1 text-xs font-bold shadow-md cursor-pointer active:scale-95 transition-transform"
+                            title="Pausar (Tecla P)" aria-label="Pausar">
+                            <span>⏸</span>
+                        </button>
+
                         <!-- Botón de Pantalla Completa -->
                         <button id="fullscreenBtn"
                             class="bg-slate-900/80 hover:bg-slate-800 backdrop-blur-md text-emerald-400 border border-slate-700/80 px-2.5 py-1.5 rounded-xl flex items-center gap-1 text-xs font-bold shadow-md cursor-pointer active:scale-95 transition-transform"
@@ -447,6 +455,20 @@
                 </button>
 
                 <!-- OVERLAY DE INICIO -->
+                <!-- OVERLAY DE PAUSA -->
+                <div id="pauseOverlay"
+                    class="hidden absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/65 backdrop-blur-[2px] p-3 text-center">
+                    <div
+                        class="bg-slate-900/95 border-2 border-sky-400/80 px-5 sm:px-7 py-4 sm:py-5 rounded-2xl shadow-2xl max-w-xs w-full flex flex-col items-center gap-3">
+                        <h2 class="font-pixel text-sm sm:text-lg text-sky-300">PAUSA</h2>
+                        <p class="text-[11px] text-slate-300">Toca o pulsa Espacio / P para seguir</p>
+                        <button id="resumeBtn"
+                            class="btn-arcade btn-arcade-green bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-pixel text-[10px] sm:text-xs px-4 py-3 rounded-xl font-bold tracking-wider uppercase w-full cursor-pointer">
+                            ▶ CONTINUAR
+                        </button>
+                    </div>
+                </div>
+
                 <div id="startOverlay"
                     class="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-3 text-center transition-opacity duration-200">
                     <div
@@ -741,7 +763,7 @@
                 rarity: 'OCULTO',
                 unlockType: 'secret',
                 isSecret: true,
-                secretHint: 'Ayuno Espiritual: Recorre 150 metros seguidos sin comer ni una sola mosca.',
+                secretHint: 'Ayuno Espiritual: Recorre 500 metros seguidos sin comer ni una sola mosca.',
                 desc: 'Espíritu ancestral que levita suavemente sobre el pantano.',
                 accentColor: '#38bdf8'
             },
@@ -2618,7 +2640,6 @@
         function savePlayerData() {
             try {
                 localStorage.setItem('kero_runner_save_v3', JSON.stringify(playerData));
-                localStorage.setItem('kero_runner_save_v2', JSON.stringify(playerData));
                 localStorage.setItem('kero_runner_highscore', String(Math.floor(playerData.highScore)));
             } catch (e) { }
             updateHeaderUnlockCounter();
@@ -2696,7 +2717,11 @@
                 if (!playerData.unlockedStages.includes(stage.id)) {
                     if (stage.reqScore > 0 && currentPts >= stage.reqScore) {
                         playerData.unlockedStages.push(stage.id);
-                        playerData.equippedStage = stage.id;
+                        // Durante la partida el escenario cambia en vivo, pero no se sobrescribe
+                        // el que el jugador eligió (se equipa desde Escenarios).
+                        if (typeof gameState === 'undefined' || gameState !== 'PLAYING') {
+                            playerData.equippedStage = stage.id;
+                        }
                         unlockedAnything = true;
 
                         // Si estamos jugando, cambia el escenario en vivo para celebrar que llegó tan lejos
@@ -2820,6 +2845,14 @@
         const LOGICAL_HEIGHT = 300;
         const GROUND_Y = 252;
         let dismissPortraitWarning = false;
+
+        // Posición de Kero según el ancho: nunca más a la izquierda del 22 % (no lo tapan los
+        // botones táctiles), y en pantallas muy anchas se adelanta para que la visión por
+        // delante no pase de ~700 px (antes un monitor ancho daba el doble de tiempo de reacción).
+        const KERO_MAX_LOOKAHEAD = 700;
+        function getKeroBaseX() {
+            return Math.round(Math.max(LOGICAL_WIDTH * 0.22, LOGICAL_WIDTH - KERO_MAX_LOOKAHEAD));
+        }
 
         function checkMobileOrientation() {
             const rotateOverlay = document.getElementById('rotatePromptOverlay');
@@ -3146,7 +3179,7 @@
             }
 
             reset() {
-                this.x = Math.round(LOGICAL_WIDTH * 0.22);
+                this.x = getKeroBaseX();
                 this.normalWidth = 44;
                 this.normalHeight = 42;
                 this.duckWidth = 56;
@@ -3169,10 +3202,32 @@
                 this.tongueTimer = 0;
                 this.tongueTarget = null;
                 this.invincibleTimer = 0;
+                // Estirar/aplastar: -1 = estirado al despegar, +1 = aplastado al aterrizar.
+                this.squash = 0;
+                this.deathSpin = 0;
+            }
+
+            // Animación de derrota: Kero rebota hacia arriba, gira y cae fuera de la pantalla.
+            startDeath() {
+                this.isDead = true;
+                this.isDucking = false;
+                this.width = this.normalWidth;
+                this.height = this.normalHeight;
+                this.vy = -7.5;
+                this.isGrounded = false;
+                this.deathSpin = 0;
+            }
+
+            updateDeath(dtScale) {
+                if (this.y > LOGICAL_HEIGHT + 60) return;
+                this.vy += this.gravity * 0.9 * dtScale;
+                this.y += this.vy * dtScale;
+                this.deathSpin += 0.11 * dtScale;
             }
 
             update(input, gameSpeed, dtScale) {
-                this.x = Math.round(LOGICAL_WIDTH * 0.22);
+                this.x = getKeroBaseX();
+                this.squash += (0 - this.squash) * Math.min(1, 0.2 * dtScale);
 
                 if (this.invincibleTimer > 0) {
                     this.invincibleTimer -= dtScale;
@@ -3198,9 +3253,13 @@
                     this.height = this.normalHeight;
                 }
 
-                if (input.jump && this.isGrounded && !this.isDucking) {
+                // Salto guardado: un toque hecho poco antes de aterrizar también cuenta.
+                if (input.jumpBuffer > 0) input.jumpBuffer = Math.max(0, input.jumpBuffer - dtScale);
+                if ((input.jump || input.jumpBuffer > 0) && this.isGrounded && !this.isDucking) {
+                    input.jumpBuffer = 0;
                     this.vy = this.jumpVelocity;
                     this.isGrounded = false;
+                    this.squash = -1;
                     sound.playJump();
                     spawnTrailParticles(this.x + 16, GROUND_Y, 7);
                 }
@@ -3221,6 +3280,7 @@
                         this.y = GROUND_Y - this.height;
                         this.vy = 0;
                         this.isGrounded = true;
+                        this.squash = 1;
                         spawnTrailParticles(this.x + 18, GROUND_Y, 5);
                     }
                 } else {
@@ -3254,24 +3314,42 @@
             }
 
             getHitbox() {
+                // Cajas algo más pequeñas que el dibujo: los roces se perdonan.
+                // De pie: y 216–249 · Agachado: y 231–250 (pasa bajo las amenazas MID).
                 if (this.isDucking && this.isGrounded) {
                     return {
-                        x: this.x + 6,
-                        y: this.y + 4,
-                        width: this.width - 12,
-                        height: this.height - 6
+                        x: this.x + 8,
+                        y: this.y + 5,
+                        width: this.width - 16,
+                        height: this.height - 7
                     };
                 }
                 return {
-                    x: this.x + 7,
-                    y: this.y + 5,
-                    width: this.width - 14,
-                    height: this.height - 8
+                    x: this.x + 9,
+                    y: this.y + 6,
+                    width: this.width - 18,
+                    height: this.height - 9
                 };
             }
 
             draw(ctx, customX = null, customY = null, scaleP = 2) {
                 ctx.save();
+
+                if (customX === null) {
+                    const cx = this.x + this.width / 2;
+                    if (this.isDead) {
+                        const cy = this.y + this.height / 2;
+                        ctx.translate(cx, cy);
+                        ctx.rotate(this.deathSpin);
+                        ctx.translate(-cx, -cy);
+                    } else if (Math.abs(this.squash) > 0.02) {
+                        const feetY = this.y + this.height;
+                        const s = this.squash * 0.18;
+                        ctx.translate(cx, feetY);
+                        ctx.scale(1 + s, 1 - s);
+                        ctx.translate(-cx, -feetY);
+                    }
+                }
 
                 if (this.invincibleTimer > 0 && Math.floor(this.invincibleTimer / 4) % 2 === 0 && customX === null) {
                     ctx.globalAlpha = 0.55;
@@ -3291,7 +3369,17 @@
                     ignis_salamander: {outline:'#342532',bodyDark:'#8b3f40',bodyMain:'#d66b46',highlight:'#ffab63',bellyTop:'#f8ba77',bellyMain:'#f4a75e',cheek:'#ffcc80'},
                     grom_golem: {outline:'#293c50',bodyDark:'#52677a',bodyMain:'#8296a5',highlight:'#b1c6d0',bellyTop:'#90c5ce',bellyMain:'#6ba7b8',cheek:'#5eead4'}
                 };
-                const colors = secretPalettes[charId] || getActiveSkinColors();
+                // Paletas propias de los héroes desbloqueables: se usan con el color "Verde Pantano"
+                // (el predeterminado); si el jugador equipa otro color del Armario, manda ese color.
+                const heroPalettes = {
+                    axo_axolotl: {outline:'#9d3a63',bodyDark:'#e57aa5',bodyMain:'#f9aecb',highlight:'#ffd6e6',bellyTop:'#fff3f8',bellyMain:'#ffe1ec',cheek:'#f43f5e'},
+                    kame_turtle: {outline:'#35561f',bodyDark:'#6f9a2c',bodyMain:'#9ccc45',highlight:'#c9ea85',bellyTop:'#fdf6d8',bellyMain:'#f1e2a4',cheek:'#fb923c'},
+                    cuac_duck: {outline:'#9a6a06',bodyDark:'#eab308',bodyMain:'#fcd34d',highlight:'#fef08a',bellyTop:'#fffdf0',bellyMain:'#fff4c4',cheek:'#fb923c'},
+                    kitsune_fox: {outline:'#8a2c0b',bodyDark:'#e8641c',bodyMain:'#fb9a4b',highlight:'#fec089',bellyTop:'#fffaf3',bellyMain:'#ffeedd',cheek:'#f43f5e'},
+                    draco_dragon: {outline:'#6b1520',bodyDark:'#c0262d',bodyMain:'#ef4b4b',highlight:'#fda4a4',bellyTop:'#fde68a',bellyMain:'#fbd05a',cheek:'#fb923c'}
+                };
+                const heroPalette = playerData.equippedSkin === 'classic' ? heroPalettes[charId] : null;
+                const colors = secretPalettes[charId] || heroPalette || getActiveSkinColors();
                 let hopBounce = 0;
                 if (this.isGrounded && !this.isDucking && !this.isDead && customX === null) {
                     hopBounce = this.animFrame === 0 ? 0 : -3;
@@ -3304,7 +3392,7 @@
                 const drawX = customX !== null ? customX : Math.round(this.x);
                 const drawY = customY !== null ? customY : Math.round(this.y + hopBounce);
 
-                if (customX === null) {
+                if (customX === null && !this.isDead) {
                     const distFromGround = Math.max(0, (GROUND_Y - (this.y + this.height)));
                     const shadowWidth = Math.max(14, 38 - distFromGround * 0.22);
                     ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
@@ -3391,9 +3479,10 @@
                         px(19, 5, 3, 2, '#fb7185');
                     } else if (charId === 'kame_turtle') {
                         // Caparazón abovedado en la espalda
-                        px(0, 4, 10, 11, '#065f46');
-                        px(1, 5, 8, 9, '#047857');
-                        px(2, 6, 5, 7, '#10b981');
+                        px(0, 4, 10, 11, '#4a2c12');
+                        px(1, 5, 8, 9, '#7c4a1e');
+                        px(2, 6, 5, 7, '#b07434');
+                        px(3, 7, 2, 2, '#d9a35a');
                         px(9, 4, 2, 11, '#fde68a');
                     } else if (charId === 'cuac_duck') {
                         // Cola emplumada y ala batiente de Pato
@@ -3432,10 +3521,10 @@
                 if (isCrouching) {
                     if (charId === 'kame_turtle') {
                         // Kame y Kappa se meten dentro de su caparazón al agacharse
-                        px(3, 2, 20, 9, '#065f46');
-                        px(5, 3, 16, 7, '#10b981');
-                        px(8 + wag * 2, 4, 4, 5, '#34d399');
-                        px(14 - wag * 2, 4, 4, 5, '#047857');
+                        px(3, 2, 20, 9, '#4a2c12');
+                        px(5, 3, 16, 7, '#b07434');
+                        px(8 + wag * 2, 4, 4, 5, '#d9a35a');
+                        px(14 - wag * 2, 4, 4, 5, '#7c4a1e');
                         px(2, 9, 22, 2, '#fde68a');
                         px(4, 11, 18, 2, colors.outline);
                         if (charId === 'noctis_moth') {
@@ -3745,7 +3834,8 @@
                     if (subtype === 'LOW') {
                         this.y = GROUND_Y - 34;
                     } else if (subtype === 'MID') {
-                        this.y = GROUND_Y - 64;
+                        // Vuela a la altura de la cabeza: golpea a Kero de pie, pasa sobre Kero agachado.
+                        this.y = GROUND_Y - 53;
                     } else {
                         this.y = GROUND_Y - 98;
                     }
@@ -3805,25 +3895,50 @@
                 const by = Math.round(this.y);
                 const wingFlip = Math.floor(this.timer * 3) % 2 === 0;
 
-                ctx.fillStyle = 'rgba(250, 204, 21, 0.22)';
-                ctx.fillRect(bx - 3, by - 3, 26, 24);
+                // Halo redondo que late
+                const glow = 0.18 + 0.08 * Math.sin(this.timer * 2.4);
+                ctx.fillStyle = `rgba(250, 204, 21, ${glow})`;
+                ctx.beginPath(); ctx.arc(bx + 11, by + 10, 15, 0, Math.PI * 2); ctx.fill();
 
-                ctx.fillStyle = '#ffffff';
+                // Alas translúcidas que aletean
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
                 if (wingFlip) {
-                    ctx.fillRect(bx + 4, by, 6, 6);
-                    ctx.fillRect(bx + 12, by, 6, 6);
+                    ctx.fillRect(bx + 6, by - 1, 5, 7);
+                    ctx.fillRect(bx + 12, by - 1, 5, 7);
                 } else {
-                    ctx.fillRect(bx + 2, by + 3, 6, 5);
-                    ctx.fillRect(bx + 14, by + 3, 6, 5);
+                    ctx.fillRect(bx + 3, by + 3, 7, 4);
+                    ctx.fillRect(bx + 13, by + 3, 7, 4);
                 }
+                ctx.fillStyle = 'rgba(186, 230, 253, 0.9)';
+                ctx.fillRect(bx + (wingFlip ? 7 : 4), by + (wingFlip ? 0 : 4), 2, 2);
 
+                // Cuerpo dorado con contorno y rayas
+                ctx.fillStyle = '#854d0e';
+                ctx.fillRect(bx + 3, by + 6, 16, 10);
                 ctx.fillStyle = '#eab308';
-                ctx.fillRect(bx + 4, by + 6, 14, 10);
-                ctx.fillStyle = '#fef08a';
-                ctx.fillRect(bx + 6, by + 7, 10, 6);
+                ctx.fillRect(bx + 4, by + 7, 14, 8);
+                ctx.fillStyle = '#fde047';
+                ctx.fillRect(bx + 6, by + 7, 10, 4);
+                ctx.fillStyle = '#a16207';
+                ctx.fillRect(bx + 10, by + 7, 2, 8);
+                ctx.fillRect(bx + 14, by + 7, 2, 8);
+                ctx.fillStyle = '#fffbeb';
+                ctx.fillRect(bx + 7, by + 8, 2, 2);
 
+                // Cabeza con ojo rojo
+                ctx.fillStyle = '#854d0e';
+                ctx.fillRect(bx, by + 7, 5, 7);
                 ctx.fillStyle = '#ef4444';
-                ctx.fillRect(bx + 3, by + 8, 3, 4);
+                ctx.fillRect(bx + 1, by + 8, 3, 4);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(bx + 1, by + 8, 1, 1);
+
+                // Destello
+                if (Math.sin(this.timer * 1.3) > 0.85) {
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(bx + 19, by + 1, 2, 6);
+                    ctx.fillRect(bx + 17, by + 3, 6, 2);
+                }
 
                 ctx.restore();
             }
@@ -3860,29 +3975,39 @@
                 const bx = Math.round(this.x);
                 const by = Math.round(this.y);
 
+                const cx = bx + 13, cy = by + 13;
+                const pulse = Math.sin(this.timer * 2) * 1.5;
                 if (this.powerType === 'SHIELD') {
-                    // Orbe Burbuja Protectora
-                    ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
-                    ctx.fillRect(bx - 2, by - 2, 30, 30);
-                    ctx.fillStyle = '#0284c7';
-                    ctx.fillRect(bx + 4, by + 2, 18, 22);
-                    ctx.fillRect(bx + 2, by + 4, 22, 18);
-                    ctx.fillStyle = '#38bdf8';
-                    ctx.fillRect(bx + 5, by + 5, 16, 16);
-                    ctx.fillStyle = '#e0f2fe';
-                    ctx.fillRect(bx + 7, by + 7, 6, 5);
+                    // Burbuja protectora: esfera translúcida con reflejos y una ranita dentro.
+                    ctx.fillStyle = 'rgba(56, 189, 248, 0.20)';
+                    ctx.beginPath(); ctx.arc(cx, cy, 17 + pulse, 0, Math.PI * 2); ctx.fill();
+                    ctx.fillStyle = 'rgba(186, 230, 253, 0.55)';
+                    ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.fill();
+                    ctx.strokeStyle = '#0284c7'; ctx.lineWidth = 2;
+                    ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.stroke();
+                    ctx.strokeStyle = '#e0f2fe'; ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.arc(cx, cy, 10, Math.PI * 1.05, Math.PI * 1.55); ctx.stroke();
+                    // Mini Kero dentro de la burbuja
+                    ctx.fillStyle = '#16a34a'; ctx.fillRect(cx - 6, cy - 2, 12, 7);
+                    ctx.fillStyle = '#22c55e'; ctx.fillRect(cx - 5, cy - 4, 4, 3); ctx.fillRect(cx + 1, cy - 4, 4, 3);
+                    ctx.fillStyle = '#0f172a'; ctx.fillRect(cx - 4, cy - 3, 2, 2); ctx.fillRect(cx + 2, cy - 3, 2, 2);
+                    ctx.fillStyle = '#ffffff'; ctx.fillRect(cx - 7, cy - 9, 4, 3); ctx.fillRect(cx - 8, cy - 6, 2, 2);
                 } else {
-                    // Flor de Loto Magnética
-                    ctx.fillStyle = 'rgba(232, 121, 249, 0.25)';
-                    ctx.fillRect(bx - 2, by - 2, 30, 30);
-                    ctx.fillStyle = '#15803d';
-                    ctx.fillRect(bx + 3, by + 18, 20, 5);
-                    ctx.fillStyle = '#db2777';
-                    ctx.fillRect(bx + 4, by + 8, 18, 11);
-                    ctx.fillStyle = '#f472b6';
-                    ctx.fillRect(bx + 7, by + 4, 12, 13);
-                    ctx.fillStyle = '#fef08a';
-                    ctx.fillRect(bx + 10, by + 7, 6, 6);
+                    // Flor de loto magnética: pétalos en capas y destellos que la orbitan.
+                    ctx.fillStyle = 'rgba(232, 121, 249, 0.20)';
+                    ctx.beginPath(); ctx.arc(cx, cy, 17 + pulse, 0, Math.PI * 2); ctx.fill();
+                    artPoly(ctx, '#15803d', [[cx - 13, cy + 8], [cx, cy + 4], [cx + 13, cy + 8], [cx, cy + 12]]);
+                    artPoly(ctx, '#be185d', [[cx - 12, cy + 6], [cx - 9, cy - 3], [cx - 3, cy + 5]]);
+                    artPoly(ctx, '#be185d', [[cx + 12, cy + 6], [cx + 9, cy - 3], [cx + 3, cy + 5]]);
+                    artPoly(ctx, '#ec4899', [[cx - 8, cy + 6], [cx - 6, cy - 7], [cx, cy + 5]]);
+                    artPoly(ctx, '#ec4899', [[cx + 8, cy + 6], [cx + 6, cy - 7], [cx, cy + 5]]);
+                    artPoly(ctx, '#f9a8d4', [[cx - 4, cy + 6], [cx, cy - 11], [cx + 4, cy + 6]]);
+                    ctx.fillStyle = '#fde047'; ctx.fillRect(cx - 2, cy + 1, 4, 4);
+                    for (let i = 0; i < 3; i++) {
+                        const a = this.timer * 1.6 + i * Math.PI * 2 / 3;
+                        ctx.fillStyle = i % 2 ? '#fef08a' : '#f5d0fe';
+                        ctx.fillRect(Math.round(cx + Math.cos(a) * 16) - 1, Math.round(cy + Math.sin(a) * 16) - 1, 3, 3);
+                    }
                 }
 
                 ctx.restore();
@@ -3903,7 +4028,7 @@
             }
 
             update(gameSpeed, dtScale) {
-                this.x -= Math.min(12.3, gameSpeed * 1.28 + 1.6) * dtScale;
+                this.x -= Math.min(12.3 + (this.speedBonus || 0), gameSpeed * 1.28 + 1.6 + (this.speedBonus || 0)) * dtScale;
                 this.timer += 0.25 * dtScale;
                 this.y = this.baseY + Math.sin(this.timer) * 2.5;
             }
@@ -3948,9 +4073,12 @@
         }
 
         class StageBoss {
-            constructor(stageId) {
+            constructor(stageId, tier = 0) {
                 this.stageId = stageId;
                 this.cfg = STAGE_BOSSES_CATALOG[stageId] || STAGE_BOSSES_CATALOG.emerald_swamp;
+                // Cada jefe extra de la misma partida ataca con más ritmo (máx. 3 niveles).
+                this.tier = Math.min(3, tier);
+                this.pace = 1 - 0.07 * this.tier;
                 this.width = 74; this.height = 76;
                 this.x = LOGICAL_WIDTH + 90; this.targetX = LOGICAL_WIDTH - 102;
                 this.baseY = GROUND_Y - 115; this.y = this.baseY;
@@ -3988,9 +4116,9 @@
                         if(this.telegraph.frames <= 0) {
                             const lane=this.telegraph.lane;this.telegraph=null;
                             this.shootProjectile(lane);
-                            if(this.pendingLanes.length) this.shootCooldown=this.phase===1 ? 16 : 27;
+                            if(this.pendingLanes.length) this.shootCooldown=(this.phase===1 ? 16 : 27)*this.pace;
                             else {
-                                this.shootCooldown=82;this.recoveryFrames=72;
+                                this.shootCooldown=82*this.pace;this.recoveryFrames=72;
                                 // Ruta opcional de recompensa durante el respiro entre ráfagas.
                                 const flyY=lane==='LOW'?GROUND_Y-88:GROUND_Y-24;
                                 for(let i=0;i<3;i++)goldenFlies.push(new GoldenFly(this.x+35+i*38,flyY));
@@ -4015,8 +4143,9 @@
 
             shootProjectile(lane) {
                 this.mouthOpenTimer=16;sound.playBossShoot();
-                const y=lane==='LOW'?GROUND_Y-26:GROUND_Y-58;
-                bossProjectiles.push(new BossProjectile(this.x-10,y,lane,this.stageId));
+                // LOW = saltar · MID = agacharse (golpea a Kero de pie, pasa sobre Kero agachado).
+                const y=lane==='LOW'?GROUND_Y-26:GROUND_Y-45;
+                const proj=new BossProjectile(this.x-10,y,lane,this.stageId);proj.speedBonus=this.tier*0.45;bossProjectiles.push(proj);
                 createDustParticles(this.x,y+8,6,getDangerPalette(this.stageId).projectile);
             }
 
@@ -4167,6 +4296,8 @@
         let hasBubbleShield = false;
         let lotusMagnetTimer = 0;
         let nextPowerUpDistance = 750;
+        let lastPowerUpScore = 0;
+        let nextUnlockCheckAt = 0;
 
         const INITIAL_SPEED = 3.7;
         const MAX_SPEED = 13.5;
@@ -4190,12 +4321,41 @@
 
         const input = {
             jump: false,
-            down: false
+            down: false,
+            jumpBuffer: 0
         };
+        const JUMP_BUFFER_FRAMES = 8;
+
+        // Sensación de impacto: parón breve (hit-stop) y sacudida de cámara.
+        let hitStopFrames = 0;
+        let shakeFrames = 0;
+        let shakeMagnitude = 0;
+        function addShake(frames, magnitude) {
+            shakeFrames = Math.max(shakeFrames, frames);
+            shakeMagnitude = Math.max(shakeMagnitude, magnitude);
+        }
+
+        // Bloqueo para no reiniciar sin querer al tocar justo al perder.
+        let restartLockedUntil = 0;
+        let gameOverRevealTimer = null;
+
+        // Caché de elementos del HUD (se consultan cada frame).
+        const elCache = {};
+        function el(id) {
+            return elCache[id] || (elCache[id] = document.getElementById(id));
+        }
+
+        // Escribe en el DOM solo cuando el valor cambia (el HUD se actualiza cada frame).
+        const hudTextCache = {};
+        function setTextIfChanged(id, text) {
+            if (hudTextCache[id] === text) return;
+            hudTextCache[id] = text;
+            el(id).textContent = text;
+        }
 
         loadPlayerData();
         activeStageId = playerData.equippedStage || 'emerald_swamp';
-        document.getElementById('hiScoreText').textContent = formatScore(playerData.highScore);
+        setTextIfChanged('hiScoreText', formatScore(playerData.highScore));
         updateHeaderUnlockCounter();
         updateActiveStageHUD();
 
@@ -4213,18 +4373,77 @@
                 rectA.x < rectB.x + rectB.width &&
                 rectA.x + rectA.width > rectB.x &&
                 rectA.y < rectB.y + rectB.height &&
-                rectA.y + rectB.height > rectB.y
+                rectA.y + rectA.height > rectB.y
             );
+        }
+
+        // Patrones: secuencias pensadas que se encadenan con huecos medidos en frames
+        // (independientes de la velocidad), cada vez más frecuentes con la distancia.
+        let patternQueue = [];
+        // Para no exigir agacharse justo al aterrizar de un salto largo.
+        let framesSinceSpawn = 999;
+        let lastSpawnNeededJump = false;
+        const MIN_FRAMES_JUMP_TO_DUCK = 48;
+
+        function getLateGameFactor() {
+            // 0 hasta los 2500 m (velocidad máxima); sube hasta 1 a los 8500 m.
+            return Math.max(0, Math.min(1, (score - 2500) / 6000));
+        }
+
+        function maybeQueuePattern() {
+            if (score < 450 || patternQueue.length) return;
+            const chance = 0.16 + 0.22 * Math.min(1, score / 2500) + 0.12 * getLateGameFactor();
+            if (Math.random() > chance) return;
+            const options = [
+                // Saltar y luego agacharse
+                [{ type: 'GROUND' }, { type: 'DRAGONFLY', subtype: 'MID', gap: 64 }],
+                // Agacharse y luego saltar
+                [{ type: 'DRAGONFLY', subtype: 'MID' }, { type: 'GROUND', gap: 58 }],
+                // Doble salto corto
+                [{ type: 'GROUND', small: true }, { type: 'GROUND', small: true, gap: 50 }]
+            ];
+            if (score >= 1500) {
+                // Libélula baja y obstáculo de suelo seguidos (dos saltos con ritmo)
+                options.push([{ type: 'DRAGONFLY', subtype: 'LOW' }, { type: 'GROUND', small: true, gap: 54 }]);
+                // Salto, agachada, salto
+                options.push([{ type: 'GROUND' }, { type: 'DRAGONFLY', subtype: 'MID', gap: 62 }, { type: 'GROUND', small: true, gap: 56 }]);
+            }
+            patternQueue = options[Math.floor(Math.random() * options.length)].map(p => ({ ...p }));
+        }
+
+        function buildGroundObstacle(forceSmall = false) {
+            const groundTypes = ['CARNIVORE', 'LOG', 'ROCK'];
+            const chosenType = groundTypes[Math.floor(Math.random() * groundTypes.length)];
+            const sizeSubtype = forceSmall ? 'SMALL' : ((score < 60 && Math.random() < 0.75)
+                ? 'SMALL'
+                : (Math.random() > 0.45 ? 'LARGE' : 'SMALL'));
+            return new Obstacle(chosenType, sizeSubtype, LOGICAL_WIDTH + 24, 1);
+        }
+
+        // Devuelve { obs, gapFrames } si el patrón decide el hueco, o solo el obstáculo.
+        function spawnFromPattern() {
+            const step = patternQueue.shift();
+            const obs = step.type === 'DRAGONFLY'
+                ? new Obstacle('DRAGONFLY', step.subtype, LOGICAL_WIDTH + 24, 1)
+                : buildGroundObstacle(!!step.small);
+            obstacles.push(obs);
+            return obs;
         }
 
         function spawnObstacle() {
             const canSpawnDragonfly = score >= 250;
             const roll = Math.random();
             let createdObs = null;
+            const dragonflyChance = 0.28 + 0.08 * getLateGameFactor();
 
-            if (canSpawnDragonfly && roll < 0.28) {
-                const heights = ['LOW', 'MID', 'HIGH'];
-                const chosenHeight = heights[Math.floor(Math.random() * heights.length)];
+            if (canSpawnDragonfly && roll < dragonflyChance) {
+                // A partir de 250 m, las MID (agacharse) son las más comunes.
+                const r = Math.random();
+                let chosenHeight = r < 0.45 ? 'MID' : r < 0.75 ? 'LOW' : 'HIGH';
+                // Si Kero acaba de tener que saltar, una MID tan cercana sería injusta: pasa a LOW.
+                if (chosenHeight === 'MID' && lastSpawnNeededJump && framesSinceSpawn < MIN_FRAMES_JUMP_TO_DUCK) {
+                    chosenHeight = 'LOW';
+                }
                 createdObs = new Obstacle('DRAGONFLY', chosenHeight, LOGICAL_WIDTH + 24, 1);
             } else {
                 const groundTypes = ['CARNIVORE', 'LOG', 'ROCK'];
@@ -4272,9 +4491,9 @@
         }
 
         function updatePowerUpHUD() {
-            const shieldBadge = document.getElementById('shieldBadgeHud');
-            const magnetBadge = document.getElementById('magnetBadgeHud');
-            const magnetText = document.getElementById('magnetTimerText');
+            const shieldBadge = el('shieldBadgeHud');
+            const magnetBadge = el('magnetBadgeHud');
+            const magnetText = el('magnetTimerText');
 
             if (shieldBadge) {
                 shieldBadge.classList.toggle('hidden', !hasBubbleShield);
@@ -4289,10 +4508,10 @@
                 }
             }
 
-            const bossBadge = document.getElementById('bossBadgeHud');
-            const bossIconEl = document.getElementById('bossHudIcon');
-            const bossNameEl = document.getElementById('bossHudName');
-            const bossTimerEl = document.getElementById('bossTimerText');
+            const bossBadge = el('bossBadgeHud');
+            const bossIconEl = el('bossHudIcon');
+            const bossNameEl = el('bossHudName');
+            const bossTimerEl = el('bossTimerText');
 
             if (bossBadge) {
                 const showBoss = activeBoss !== null && activeBoss.state !== 'LEAVING';
@@ -4306,22 +4525,27 @@
             }
         }
 
+        let speedTierShown = null;
         function updateSpeedometerHUD() {
             const multiplier = gameSpeed / INITIAL_SPEED;
             const pct = Math.min(100, Math.max(6, ((gameSpeed - INITIAL_SPEED) / (MAX_SPEED - INITIAL_SPEED)) * 94 + 6));
 
-            const speedTextEl = document.getElementById('speedText');
-            const speedBarEl = document.getElementById('speedBarFill');
-            const speedBadgeEl = document.getElementById('speedBadgeHud');
+            const speedTextEl = el('speedText');
+            const speedBarEl = el('speedBarFill');
+            const speedBadgeEl = el('speedBadgeHud');
 
-            speedTextEl.textContent = `SPD ${multiplier.toFixed(1)}x`;
-            speedBarEl.style.width = `${pct}%`;
+            setTextIfChanged('speedText', `SPD ${multiplier.toFixed(1)}x`);
+            const widthStr = `${pct.toFixed(1)}%`;
+            if (speedBarEl.style.width !== widthStr) speedBarEl.style.width = widthStr;
 
-            if (gameSpeed >= 9.8) {
+            const tier = gameSpeed >= 9.8 ? 2 : gameSpeed >= 6.4 ? 1 : 0;
+            if (tier === speedTierShown) return;
+            speedTierShown = tier;
+            if (tier === 2) {
                 speedTextEl.className = 'font-pixel text-[8px] sm:text-[10px] text-rose-400 transition-colors duration-300';
                 speedBarEl.className = 'h-full bg-rose-500 transition-all duration-150';
                 speedBadgeEl.style.borderColor = 'rgba(244, 63, 94, 0.65)';
-            } else if (gameSpeed >= 6.4) {
+            } else if (tier === 1) {
                 speedTextEl.className = 'font-pixel text-[8px] sm:text-[10px] text-amber-400 transition-colors duration-300';
                 speedBarEl.className = 'h-full bg-amber-400 transition-all duration-150';
                 speedBadgeEl.style.borderColor = 'rgba(251, 191, 36, 0.6)';
@@ -4363,6 +4587,18 @@
             noFlyDistance = 0;
             earlyCrouchCount = 0;
             wasDuckingLastFrame = false;
+            patternQueue = [];
+            framesSinceSpawn = 999;
+            lastSpawnNeededJump = false;
+            nextUnlockCheckAt = 0;
+            lastPowerUpScore = 0;
+            hitStopFrames = 0;
+            shakeFrames = 0;
+            input.jump = false;
+            input.down = false;
+            input.jumpBuffer = 0;
+            if (gameOverRevealTimer) { clearTimeout(gameOverRevealTimer); gameOverRevealTimer = null; }
+            el('pauseOverlay').classList.add('hidden');
 
             // Iniciar en el escenario que el jugador tenga equipado
             activeStageId = playerData.equippedStage || 'emerald_swamp';
@@ -4372,7 +4608,7 @@
             document.getElementById('startOverlay').classList.add('hidden');
             document.getElementById('gameOverOverlay').classList.add('hidden');
             document.getElementById('newRecordBadge').classList.add('hidden');
-            document.getElementById('flyCountText').textContent = '00';
+            setTextIfChanged('flyCountText', '00');
             document.getElementById('scoreHud').style.opacity = '1';
             updateSpeedometerHUD();
 
@@ -4382,8 +4618,14 @@
         }
 
         function triggerGameOver(obstacleType) {
+            if (gameState !== 'PLAYING') return;
             gameState = 'GAMEOVER';
-            kero.isDead = true;
+            kero.startDeath();
+            hitStopFrames = 8;
+            addShake(20, 6);
+            createDustParticles(kero.x + 20, kero.y + 20, 18, '#f8fafc');
+            // Medio segundo sin poder reiniciar: evita empezar otra partida por un toque accidental.
+            restartLockedUntil = performance.now() + 900;
             hasBubbleShield = false;
             lotusMagnetTimer = 0;
             updatePowerUpHUD();
@@ -4416,7 +4658,7 @@
             document.getElementById('deathReasonText').textContent = reasons[obstacleType] || 'Kero chocó en carrera';
             document.getElementById('finalScoreText').textContent = formatScore(finalScore);
             document.getElementById('finalHiScoreText').textContent = formatScore(playerData.highScore);
-            document.getElementById('hiScoreText').textContent = formatScore(playerData.highScore);
+            setTextIfChanged('hiScoreText', formatScore(playerData.highScore));
             document.getElementById('finalTotalFliesText').textContent = playerData.flyBank;
 
             const nextReward = getNextScoreReward();
@@ -4439,7 +4681,11 @@
                 document.getElementById('newRecordBadge').classList.remove('hidden');
             }
 
-            document.getElementById('gameOverOverlay').classList.remove('hidden');
+            // El panel aparece tras la animación de caída.
+            gameOverRevealTimer = setTimeout(() => {
+                gameOverRevealTimer = null;
+                if (gameState === 'GAMEOVER') el('gameOverOverlay').classList.remove('hidden');
+            }, 650);
         }
 
         let lastTime = performance.now();
@@ -4448,6 +4694,20 @@
             const dt = Math.min(40, Math.max(1, now - lastTime));
             lastTime = now;
             const dtScale = dt / 16.667;
+
+            if (shakeFrames > 0) {
+                shakeFrames = Math.max(0, shakeFrames - dtScale);
+                if (shakeFrames === 0) shakeMagnitude = 0;
+            }
+            if (gameState === 'PAUSED') return;
+            // Hit-stop: congela la acción unos frames para que el impacto se sienta.
+            if (hitStopFrames > 0) {
+                hitStopFrames = Math.max(0, hitStopFrames - dtScale);
+                return;
+            }
+            if (gameState === 'GAMEOVER' && kero.isDead) {
+                kero.updateDeath(dtScale);
+            }
 
             if (portalFlashAlpha > 0) {
                 portalFlashAlpha = Math.max(0, portalFlashAlpha - 0.03 * dtScale);
@@ -4462,11 +4722,16 @@
                 score += distanceDelta;
                 const currentFloorScore = Math.floor(score);
 
-                checkAllScoreUnlocks(currentFloorScore, true);
+                // Solo se revisan los premios al cruzar el siguiente umbral (no en cada frame).
+                if (currentFloorScore >= nextUnlockCheckAt) {
+                    checkAllScoreUnlocks(currentFloorScore, true);
+                    const upcoming = getNextScoreReward();
+                    nextUnlockCheckAt = upcoming ? upcoming.reqValue : Infinity;
+                }
 
-                // Condición secreta 1: Baku el Espectro (Recorrer 150 metros seguidos sin comer una mosca)
+                // Condición secreta 1: Baku el Espectro (Recorrer 500 metros seguidos sin comer una mosca)
                 noFlyDistance += distanceDelta;
-                if (noFlyDistance >= 150) {
+                if (noFlyDistance >= 500) {
                     unlockSecretCharacter('baku_ghost');
                 }
 
@@ -4499,8 +4764,10 @@
                 const currentBossIndex = Math.floor(currentFloorScore / 1400);
                 if (currentBossIndex > lastBossMilestone && currentFloorScore >= 1400 && !activeBoss) {
                     lastBossMilestone = currentBossIndex;
-                    activeBoss = new StageBoss(activeStageId);
-                    obstacles = []; // Limpia obstáculos normales para dar inicio al duelo contra el Jefe
+                    activeBoss = new StageBoss(activeStageId, bossesInCurrentRun);
+                    // Los obstáculos que ya están en pantalla terminan su recorrido (sin desaparecer de golpe);
+                    // mientras dure el jefe no se generan nuevos.
+                    patternQueue = [];
                     sound.playBossWarning();
                     
                     
@@ -4514,16 +4781,31 @@
 
                 // Mientras el Jefe está atacando, él lanza proyectiles en lugar de generar obstáculos comunes
                 if (!activeBoss) {
+                    framesSinceSpawn += dtScale;
                     spawnTimer -= dtScale;
                     if (spawnTimer <= 0) {
-                        const spawned = spawnObstacle();
-                        const speedProgress = (gameSpeed - INITIAL_SPEED) / (MAX_SPEED - INITIAL_SPEED);
+                        if (!patternQueue.length) maybeQueuePattern();
+                        const fromPattern = patternQueue.length > 0;
+                        const spawned = fromPattern ? spawnFromPattern() : spawnObstacle();
+                        framesSinceSpawn = 0;
+                        lastSpawnNeededJump = spawned.type !== 'DRAGONFLY' || spawned.subtype === 'LOW';
 
-                        const minGapPx = spawned.width + lerp(165, 390, speedProgress);
-                        const maxGapPx = minGapPx + lerp(115, 195, 1 - speedProgress * 0.45);
-                        const chosenGapPx = minGapPx + Math.random() * (maxGapPx - minGapPx);
+                        if (fromPattern && patternQueue.length) {
+                            // El siguiente paso del patrón llega a un ritmo fijo en frames.
+                            const tighten = 1 - 0.12 * getLateGameFactor();
+                            spawnTimer = (patternQueue[0].gap || 60) * tighten + spawned.width / gameSpeed;
+                        } else {
+                            const speedProgress = (gameSpeed - INITIAL_SPEED) / (MAX_SPEED - INITIAL_SPEED);
+                            // Tras la velocidad máxima, los huecos se acortan poco a poco (hasta -12 %).
+                            const density = 1 - 0.12 * getLateGameFactor();
 
-                        spawnTimer = chosenGapPx / gameSpeed;
+                            const minGapPx = spawned.width + lerp(165, 390, speedProgress) * density;
+                            const maxGapPx = minGapPx + lerp(115, 195, 1 - speedProgress * 0.45) * density;
+                            const chosenGapPx = minGapPx + Math.random() * (maxGapPx - minGapPx);
+
+                            // Tras un patrón se da un respiro extra.
+                            spawnTimer = chosenGapPx / gameSpeed + (fromPattern ? 18 : 0);
+                        }
                     }
                 }
 
@@ -4536,6 +4818,7 @@
                 // Aparición de Power-Up solo en distancias largas aleatorias (cada 650m a 1100m)
                 if (currentFloorScore >= nextPowerUpDistance) {
                     spawnSwampPowerUp();
+                    lastPowerUpScore = currentFloorScore;
                     nextPowerUpDistance = currentFloorScore + 650 + Math.floor(Math.random() * 450);
                 }
 
@@ -4566,12 +4849,14 @@
                             sound.playShieldBreak();
                             createDustParticles(kero.x + 20, kero.y + 20, 16, '#38bdf8');
                             createFloatingText('🫧 ¡ESCUDO SALVADOR!', Math.max(16, kero.x - 10), Math.max(40, kero.y - 16), '#38bdf8');
+                            hitStopFrames = 5;
+                            addShake(12, 4);
                             updatePowerUpHUD();
                             checkBadgeAchievements(true);
                             obstacles.splice(i, 1);
                             continue;
                         } else {
-                            document.getElementById('scoreHud').style.opacity = '1';
+                            el('scoreHud').style.opacity = '1';
                             triggerGameOver(obs.type);
                             break;
                         }
@@ -4581,7 +4866,11 @@
                     if (!obs.closeCallChecked && obs.x + obs.width < keroBox.x) {
                         obs.closeCallChecked = true;
                         const vertDist = Math.abs((keroBox.y + keroBox.height) - obs.y);
-                        if (!kero.isGrounded && vertDist <= 18) {
+                        if (obs.type === 'DRAGONFLY' && obs.subtype === 'MID' && kero.isDucking && kero.isGrounded) {
+                            // Bono por agacharse justo a tiempo bajo una libélula
+                            score += 10;
+                            createFloatingText('🐸 ¡AL RAS! +10m', kero.x, Math.max(42, kero.y - 12), '#5eead4');
+                        } else if (!kero.isGrounded && vertDist <= 18) {
                             score += 15;
                             playerData.totalCloseCalls = (playerData.totalCloseCalls || 0) + 1;
                             createFloatingText('⚡ ¡CASI! +15m', kero.x, Math.max(42, kero.y - 12), '#a3e635');
@@ -4613,7 +4902,7 @@
                         if (fliesCollected > (playerData.maxFliesInSingleRun || 0)) {
                             playerData.maxFliesInSingleRun = fliesCollected;
                         }
-                        document.getElementById('flyCountText').textContent = String(fliesCollected).padStart(2, '0');
+                        setTextIfChanged('flyCountText', String(fliesCollected).padStart(2, '0'));
                         bossProjectiles = [];
                         spawnTimer = 55;
 
@@ -4643,12 +4932,14 @@
                             sound.playShieldBreak();
                             createDustParticles(kero.x + 20, kero.y + 20, 16, '#38bdf8');
                             createFloatingText('🫧 ¡ESCUDO SALVADOR!', Math.max(16, kero.x - 10), Math.max(40, kero.y - 16), '#38bdf8');
+                            hitStopFrames = 5;
+                            addShake(12, 4);
                             updatePowerUpHUD();
                             checkBadgeAchievements(true);
                             bossProjectiles.splice(i, 1);
                             continue;
                         } else {
-                            document.getElementById('scoreHud').style.opacity = '1';
+                            el('scoreHud').style.opacity = '1';
                             triggerGameOver('BOSS_PROJECTILE');
                             break;
                         }
@@ -4658,7 +4949,10 @@
                     if (!bp.closeCallChecked && bp.x + bp.width < keroBox.x) {
                         bp.closeCallChecked = true;
                         const vertDist = Math.abs((keroBox.y + keroBox.height) - bp.y);
-                        if (vertDist <= 18) {
+                        if (bp.lane === 'MID' && kero.isDucking && kero.isGrounded) {
+                            score += 10;
+                            createFloatingText('🐸 ¡AL RAS! +10m', kero.x, Math.max(42, kero.y - 12), '#5eead4');
+                        } else if (!kero.isGrounded && vertDist <= 18) {
                             score += 15;
                             playerData.totalCloseCalls = (playerData.totalCloseCalls || 0) + 1;
                             createFloatingText('⚡ ¡CASI! +15m', kero.x, Math.max(42, kero.y - 12), '#a3e635');
@@ -4728,23 +5022,22 @@
                             playerData.maxFliesInSingleRun = fliesCollected;
                         }
 
-                        // Aparición de Power-Up al llegar a 100 moscas y después cada 10 moscas (110, 120, 130...)
-                        if (
-                            (playerData.lifetimeFlies === 100 || (playerData.lifetimeFlies > 100 && (playerData.lifetimeFlies - 100) % 10 === 0)) ||
-                            (fliesCollected === 100 || (fliesCollected > 100 && (fliesCollected - 100) % 10 === 0))
-                        ) {
+                        // Bonus por moscas: cada 40 moscas de ESTA partida, y nunca a menos de 400 m
+                        // del potenciador anterior (así el escudo no está siempre activo).
+                        if (fliesCollected % 40 === 0 && score - lastPowerUpScore >= 400) {
                             spawnSwampPowerUp();
+                            lastPowerUpScore = Math.floor(score);
                             createFloatingText('🎁 ¡BONUS POR MOSCAS!', Math.max(16, kero.x - 10), Math.max(36, kero.y - 24), '#e879f9');
                         }
 
                         checkBadgeAchievements(true);
-                        savePlayerData();
+                        // El guardado se hace al perder o al salir de la página (no en cada mosca).
 
                         kero.triggerTongue(fly.x + 10, fly.y + 10);
                         sound.playBonusFly();
                         createDustParticles(fly.x + 10, fly.y + 10, 10, '#facc15');
                         createFloatingText('+1🪰', fly.x - 10, fly.y - 8, '#facc15');
-                        document.getElementById('flyCountText').textContent = String(fliesCollected).padStart(2, '0');
+                        setTextIfChanged('flyCountText', String(fliesCollected).padStart(2, '0'));
                         goldenFlies.splice(i, 1);
                         continue;
                     }
@@ -4754,18 +5047,18 @@
                     }
                 }
 
-                const scoreHudEl = document.getElementById('scoreHud');
+                const scoreHudEl = el('scoreHud');
                 if (milestoneFlashTimer > 0) {
                     milestoneFlashTimer -= dtScale;
-                    document.getElementById('scoreText').textContent = formatScore(milestoneDisplayScore);
+                    setTextIfChanged('scoreText', formatScore(milestoneDisplayScore));
                     scoreHudEl.style.opacity = Math.floor(milestoneFlashTimer / 11) % 2 === 0 ? '0.15' : '1';
                 } else {
                     scoreHudEl.style.opacity = '1';
-                    document.getElementById('scoreText').textContent = formatScore(score);
+                    setTextIfChanged('scoreText', formatScore(score));
                 }
 
                 if (score > playerData.highScore) {
-                    document.getElementById('hiScoreText').textContent = formatScore(score);
+                    setTextIfChanged('hiScoreText', formatScore(score));
                 }
 
                 updateSpeedometerHUD();
@@ -5180,8 +5473,66 @@
             ctx.restore();
         }
 
+        // Sol pixelado redondo con halo y rayos que giran despacio.
+        function drawSkySun(cx, cy, now) {
+            const t = now * 0.0004;
+            ctx.fillStyle = 'rgba(253, 224, 71, 0.18)';
+            ctx.beginPath(); ctx.arc(cx, cy, 25, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#fde68a';
+            for (let i = 0; i < 8; i++) {
+                const a = t + i * Math.PI / 4;
+                ctx.fillRect(Math.round(cx + Math.cos(a) * 19) - 2, Math.round(cy + Math.sin(a) * 19) - 2, 4, 4);
+            }
+            const rows = [6, 10, 12, 12, 12, 12, 10, 6];
+            rows.forEach((w, i) => {
+                ctx.fillStyle = i < 2 ? '#fef9c3' : '#fde047';
+                ctx.fillRect(cx - w, cy - 16 + i * 4, w * 2, 4);
+            });
+            ctx.fillStyle = '#facc15';
+            ctx.fillRect(cx - 10, cy + 8, 20, 4);
+            ctx.fillStyle = '#fffbeb';
+            ctx.fillRect(cx - 6, cy - 10, 4, 4);
+        }
+
+        // Luna creciente pixelada (o anillo de neón en la ciudad).
+        function drawSkyMoon(cx, cy, neon, skyColor) {
+            if (neon) {
+                ctx.fillStyle = 'rgba(244, 63, 94, 0.22)';
+                ctx.beginPath(); ctx.arc(cx, cy, 22, 0, Math.PI * 2); ctx.fill();
+                ctx.strokeStyle = '#f43f5e'; ctx.lineWidth = 4;
+                ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.stroke();
+                ctx.strokeStyle = '#fda4af'; ctx.lineWidth = 1;
+                ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.stroke();
+                return;
+            }
+            ctx.fillStyle = 'rgba(254, 240, 138, 0.16)';
+            ctx.beginPath(); ctx.arc(cx, cy, 21, 0, Math.PI * 2); ctx.fill();
+            const rows = [6, 10, 12, 12, 12, 12, 10, 6];
+            rows.forEach((w, i) => {
+                ctx.fillStyle = '#fef08a';
+                ctx.fillRect(cx - w, cy - 16 + i * 4, w * 2, 4);
+            });
+            // "Mordida" del color del cielo que forma la media luna.
+            ctx.fillStyle = skyColor;
+            [4, 8, 10, 10, 10, 10, 8, 4].forEach((w, i) => {
+                ctx.fillRect(cx + 10 - w, cy - 16 + i * 4, w * 2, 4);
+            });
+            ctx.fillStyle = '#eab308';
+            ctx.fillRect(cx - 8, cy - 2, 4, 4);
+            ctx.fillRect(cx - 4, cy + 6, 3, 3);
+        }
+
         function drawGame(now) {
             ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+            ctx.save();
+            if (shakeFrames > 0 && shakeMagnitude > 0) {
+                const m = shakeMagnitude * Math.min(1, shakeFrames / 10);
+                ctx.translate(Math.round((Math.random() * 2 - 1) * m), Math.round((Math.random() * 2 - 1) * m));
+                // Escala mínima para que no se vean los bordes al sacudir.
+                ctx.translate(LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2);
+                ctx.scale(1.03, 1.03);
+                ctx.translate(-LOGICAL_WIDTH / 2, -LOGICAL_HEIGHT / 2);
+            }
 
             const stage = getActiveStageObj();
             const palDay = stage.day;
@@ -5205,10 +5556,7 @@
                     }
                 });
 
-                const moonX = LOGICAL_WIDTH - 130;
-                const moonY = 48;
-                ctx.fillStyle = stage.id === 'neon_metropolis' ? '#f43f5e' : '#fef08a';
-                ctx.fillRect(moonX, moonY, 26, 26);
+                drawSkyMoon(LOGICAL_WIDTH - 117, 61, stage.id === 'neon_metropolis', lerpColorRGB(palDay.skyTop.map((v, i) => lerp(v, palNight.skyTop[i], nightLerp)), palDay.skyBottom.map((v, i) => lerp(v, palNight.skyBottom[i], nightLerp)), 0.24));
 
                 ctx.restore();
             }
@@ -5217,10 +5565,7 @@
                 const sunX = LOGICAL_WIDTH - 136;
                 ctx.save();
                 ctx.globalAlpha = 1 - nightLerp;
-                ctx.fillStyle = 'rgba(253, 224, 71, 0.35)';
-                ctx.fillRect(sunX, 42, 36, 36);
-                ctx.fillStyle = '#fde047';
-                ctx.fillRect(sunX + 6, 48, 24, 24);
+                drawSkySun(sunX + 18, 60, now);
                 ctx.restore();
             }
 
@@ -5276,7 +5621,7 @@
             if (activeBoss) drawBossEncounterHUD(ctx, activeBoss);
             // Sombra de contacto sutil bajo el personaje.
             ctx.save();
-            if (kero && Number.isFinite(kero.x) && Number.isFinite(kero.y)) {
+            if (kero && !kero.isDead && Number.isFinite(kero.x) && Number.isFinite(kero.y)) {
                 ctx.fillStyle = 'rgba(8,20,18,.20)';
                 ctx.beginPath();
                 ctx.ellipse(kero.x + 18, GROUND_Y + 3, 20, 4, 0, 0, Math.PI * 2);
@@ -5311,8 +5656,9 @@
                 ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
                 ctx.restore();
             }
+            ctx.restore();
 
-            if (!document.getElementById('wardrobeOverlay').classList.contains('hidden')) {
+            if (!el('wardrobeOverlay').classList.contains('hidden')) {
                 drawWardrobePreview();
             }
         }
@@ -5785,15 +6131,15 @@
         });
         document.getElementById('headerCharsBtn').addEventListener('click', (e) => {
             e.stopPropagation();
-            if (gameState !== 'PLAYING') openWardrobe('characters');
+            if (gameState !== 'PLAYING' && gameState !== 'PAUSED') openWardrobe('characters');
         });
         document.getElementById('headerStagesBtn').addEventListener('click', (e) => {
             e.stopPropagation();
-            if (gameState !== 'PLAYING') openWardrobe('stages');
+            if (gameState !== 'PLAYING' && gameState !== 'PAUSED') openWardrobe('stages');
         });
         document.getElementById('headerWardrobeBtn').addEventListener('click', (e) => {
             e.stopPropagation();
-            if (gameState !== 'PLAYING') openWardrobe('skins');
+            if (gameState !== 'PLAYING' && gameState !== 'PAUSED') openWardrobe('skins');
         });
         document.getElementById('closeWardrobeBtn').addEventListener('click', (e) => {
             e.stopPropagation();
@@ -5829,15 +6175,54 @@
 
         function handleJumpPress() {
             if (!document.getElementById('wardrobeOverlay').classList.contains('hidden')) return;
+            if (gameState === 'PAUSED') {
+                resumeGame();
+                return;
+            }
             if (gameState === 'START' || gameState === 'GAMEOVER') {
+                if (performance.now() < restartLockedUntil) return;
                 startGame();
                 return;
             }
             input.down = false;
             touchDuckBtn.classList.remove('active-press');
             input.jump = true;
+            input.jumpBuffer = JUMP_BUFFER_FRAMES;
             touchJumpBtn.classList.add('active-press');
         }
+
+        function pauseGame() {
+            if (gameState !== 'PLAYING') return;
+            gameState = 'PAUSED';
+            input.jump = false;
+            input.down = false;
+            input.jumpBuffer = 0;
+            sound.stopBGM();
+            savePlayerData();
+            el('pauseOverlay').classList.remove('hidden');
+        }
+
+        function resumeGame() {
+            if (gameState !== 'PAUSED') return;
+            el('pauseOverlay').classList.add('hidden');
+            gameState = 'PLAYING';
+            lastTime = performance.now();
+            sound.startBGM(activeStageId);
+        }
+
+        function togglePause() {
+            if (gameState === 'PLAYING') pauseGame();
+            else if (gameState === 'PAUSED') resumeGame();
+        }
+
+        // Pausa automática al cambiar de pestaña o minimizar; guarda el progreso al salir.
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                pauseGame();
+                savePlayerData();
+            }
+        });
+        window.addEventListener('pagehide', () => savePlayerData());
 
         function handleJumpRelease() {
             input.jump = false;
@@ -5867,11 +6252,16 @@
                 }
             }
 
+            if (e.code === 'KeyP' || (e.code === 'Escape' && (gameState === 'PLAYING' || gameState === 'PAUSED'))) {
+                e.preventDefault();
+                togglePause();
+                return;
+            }
             if (e.code === 'Escape') {
                 closeWardrobe();
                 return;
             }
-            if (e.code === 'KeyC' && gameState !== 'PLAYING') {
+            if (e.code === 'KeyC' && gameState !== 'PLAYING' && gameState !== 'PAUSED') {
                 openWardrobe('stages');
                 return;
             }
@@ -5926,6 +6316,20 @@
         document.getElementById('muteBtn').addEventListener('click', (e) => {
             e.stopPropagation();
             toggleSoundUI();
+        });
+
+        el('pauseBtn').addEventListener('click', (e) => {
+            e.stopPropagation();
+            togglePause();
+        });
+        el('resumeBtn').addEventListener('click', (e) => {
+            e.stopPropagation();
+            resumeGame();
+        });
+        el('pauseOverlay').addEventListener('pointerdown', (e) => {
+            if (e.target.closest('#resumeBtn')) return;
+            e.preventDefault();
+            resumeGame();
         });
 
         document.getElementById('fullscreenBtn').addEventListener('click', (e) => {
