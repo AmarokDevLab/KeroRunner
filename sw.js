@@ -1,10 +1,11 @@
 // Service Worker de Kero Runner: permite jugar sin conexión.
 // Sube CACHE_VERSION cada vez que cambies el HTML para forzar la actualización.
-const CACHE_VERSION = 'kero-runner-v10-geek-wardrobe';
+const CACHE_VERSION = 'kero-runner-v11-gameplay-polish';
 
 const PRECACHE = [
   './',
   './kero_runner_el_salto_del_pantano_v3.html',
+  './css/tailwind.css',
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',
@@ -12,8 +13,8 @@ const PRECACHE = [
   './icons/icon-512-maskable.png'
 ];
 
-// Recursos externos (Tailwind CDN, Google Fonts) se guardan al primer uso.
-const RUNTIME_HOSTS = ['cdn.tailwindcss.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
+// Recursos externos (Google Fonts) se guardan al primer uso.
+const RUNTIME_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
